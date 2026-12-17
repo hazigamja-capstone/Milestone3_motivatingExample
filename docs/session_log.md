@@ -21,7 +21,26 @@
   - `run_paper.py` 충돌은 둘 다 살렸다: 원격의 병렬 입력·`execution_sources`, 로컬의 `sar_lr`·배치 기록.
   - autocast는 SAR만 감싸는 로컬 방식을 유지했다. bf4306b는 모든 방법을 감쌌지만 실험 #3의 ETA/Tent 실행은 감싸지 않은 코드였고, 실제로 문제가 된 것은 SAR뿐이다.
   - `colab_exp4_pilot.ipynb`는 병합 후 소스로 다시 만들었다.
-- 다음: Colab에서 `colab_exp4_pilot.ipynb` 실행 → `motivating_exp4_pilot` 폴더 공유받아 분석. 이후 실행 중 초기화 코드.
+- 파일럿 결과 그림(사용자 제공 `pilot_summary.png`, seed 301, 수치 파일은 아직 못 받음):
+  - lr 0.001: Δ +10.2%p. EMA 1.5~2.4로 0.2 근처에도 안 감 (실험 #3과 같음).
+  - lr 0.003: Δ +7.7%p. 마지막 1~2구간에서 Δ −5, EMA 0.6으로 하강 시작. 스트림이 짧아 이후는 모름.
+  - lr 0.01: Δ −6.0%p. 손해 사건 4번, 매번 손해 시작 직후부터 EMA가 천천히 떨어지다 0.2에서 초기화되고 Δ가 바로 회복된다. 손해 시작에서 초기화까지 그림상 약 1,600~3,500장, 그 사이 Δ −10~−27%p. 사용자가 정의한 조용한 손해가 반복해서 나온다.
+  - lr 0.03: Δ −14.1%p, 둘째 구간부터 끝까지 손해. EMA가 약 2.4에서 멈춰 초기화가 한 번도 없다. 논문 SAR는 엔트로피 < 0.4·ln1000(2.76)인 샘플이 하나도 없으면 EMA를 갱신하지 않으므로(`if not np.isnan(loss_second)`) 신뢰 샘플이 사라져 멈춘 것으로 추정. 몰림/퍼짐 여부는 수치 확인 필요.
+- 파일럿 수치 확인(Drive `motivating_exp4_pilot` → `results/exp4_pilot/`, 보고서 `docs/exp4_pilot_lr.md`):
+  - lr 0.01: 손해 시작 → SAR 초기화 3,008/1,600/3,520/2,624장, 평균 Δ −13.1/−7.7/−12.6/−9.5. 네 번 모두 몰림.
+  - lr 0.03: 확신 없는 붕괴. 클래스 868에 95~98% 몰리지만 최대 확률 0.057, 엔트로피 5.1이라 SAR 신뢰 샘플(엔트로피<2.76)이 0개다. EMA가 2.392로 고정돼 초기화가 한 번도 없다.
+  - 사후 경보(기준 lr 0.001 실행 하나, 퍼짐 차이, 2연속): lr 0.01에서 손해 시작 0~3구간 뒤, SAR 초기화보다 2~3구간 먼저 울림. lr 0.03에서는 1구간에서 울림.
+- 방향 전환(사용자): 후보 4 "CLIP TTA 손해 조건 지도"(실험 #5) 선택. 계획 `docs/exp5_harm_map_plan.md`.
+  - 1단계: Tent·ETA·SAR B/16 × 학습률 ×0.3~×30 × seed 301·302 = 30실행, 실행당 60,000장. L4 추정 seed당 약 3시간.
+  - 코드(미커밋):
+    - `run_paper.py --lr`(모든 방법, identity `lr_override`, `--sar_lr`은 이전 이름)
+    - `paper_repro/run_grid.py`(seed→배수→방법 순서, 계획 고정, 실행마다 요약 갱신)
+    - `paper_repro/grid_summary.py`(칸 요약, 신뢰 샘플 0 구간 수, 색 지도, 궤적 그림)
+    - `paper_repro/make_grid_colab.py` → `colab_exp5_harm_map.ipynb`
+    - `run_pilot.py`·`make_pilot_colab.py`는 삭제, `tests/test_pilot.py` → `tests/test_grid.py`. `colab_exp4_pilot.ipynb`는 소스를 내장하고 있어 그대로 둔다.
+  - 테스트: 59 통과, 실패 12개는 병합 직후와 같은 기존 실패(Windows 전용 7, 원격 호환성 manifest 5).
+  - scratch venv가 임시 폴더 정리로 일부 손상돼 torch 외 패키지를 재설치했다.
+- 다음: Colab에서 `colab_exp5_harm_map.ipynb` 실행 → `motivating_exp5_harm_map` 공유받아 분석.
 
 # 2026-11-13 · 실험 #3 v3 결과 확인
 

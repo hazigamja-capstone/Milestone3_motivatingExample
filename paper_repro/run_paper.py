@@ -186,12 +186,17 @@ def main():
     ap.add_argument("--checkpoint_batches", type=int, default=100,
                     help="Save in-progress domain every N batches; 0 disables periodic saves")
     ap.add_argument("--opts", nargs="*", default=[], help="논문 cfg에 그대로 넘길 추가 옵션")
-    ap.add_argument("--sar_lr", type=float, default=None,
-                    help="SAR 학습률 강제 지정. 논문 SAR는 ViT에서 0.001로 고정해 --opts OPTIM.LR이 듣지 않는다 "
-                         "(실험 #4 파일럿용, 논문 설정 이탈)")
+    ap.add_argument("--lr", type=float, default=None,
+                    help="TTA 학습률 강제 지정 (모든 방법). 논문 SAR는 ViT에서 0.001로 고정해 --opts OPTIM.LR이 "
+                         "듣지 않으므로 생성 뒤 옵티마이저와 초기화용 저장 상태를 함께 바꾼다 (실험 #4·#5, 논문 설정 이탈)")
+    ap.add_argument("--sar_lr", type=float, default=None, help="--lr의 이전 이름 (SAR 전용)")
     args = ap.parse_args()
-    if args.sar_lr is not None and (args.method != "sar" or not args.sar_lr > 0):
-        ap.error("--sar_lr is only for --method sar and must be positive")
+    if args.sar_lr is not None:
+        if args.lr is not None or args.method != "sar":
+            ap.error("--sar_lr is the old SAR-only name of --lr; use --lr")
+        args.lr = args.sar_lr
+    if args.lr is not None and not args.lr > 0:
+        ap.error("--lr must be positive")
 
     run_dir = os.path.join(os.path.abspath(args.out), f"{args.method}_{args.arch}_{args.role}_s{args.seed}")
     os.makedirs(run_dir, exist_ok=True)
@@ -236,8 +241,8 @@ def main():
     if args.grad_ckpt:
         base_model.model.visual.set_grad_checkpointing(True)
     tta = ADAPTATION_REGISTRY.get(cfg.MODEL.ADAPTATION)(cfg=cfg, model=base_model, num_classes=1000)
-    if args.sar_lr is not None:
-        set_lr(tta, args.sar_lr)
+    if args.lr is not None:
+        set_lr(tta, args.lr)
 
     meta = dict(vars(args), protocol_version=VERSION,
                 classes=role_classes(args.role, args.limit_classes or 1000), domains=domains, severity=severity, bs=cfg.TEST.BATCH_SIZE,
@@ -263,7 +268,7 @@ def main():
                             paper_commit=meta["paper_commit"], torch=meta["torch"],
                             runner_version=VERSION, role=args.role, data_revision=args.data_revision,
                             classes=role_classes(args.role, args.limit_classes or 1000),
-                            cli_opts=args.opts, sar_lr=args.sar_lr,
+                            cli_opts=args.opts, lr_override=args.lr,
                             source_sha256=execution_sources(ROOT, args.out))
     prepare_run(run_dir, meta)
 
