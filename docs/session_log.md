@@ -17,7 +17,11 @@
   - 코드(미커밋): `run_paper.py --sar_lr`(현재 옵티마이저와 초기화용 저장 상태 둘 다 변경, identity에 기록), `paper_repro/run_pilot.py`, `paper_repro/pilot_summary.py`(손해 사건, SAR 초기화 시점, 조용한 손해 구간, 몰림/퍼짐, 그림), `paper_repro/make_pilot_colab.py` → `colab_exp4_pilot.ipynb`
   - 테스트 `tests/test_pilot.py` 추가. 전체 53 통과, 실패 7개는 기존 Windows 전용
   - GPU 실행은 아직 안 함
-- 다음: Colab에서 `colab_exp4_pilot.ipynb` 실행 → `motivating_exp4_pilot` 폴더 공유받아 분석. 이후 실행 중 초기화 코드, 커밋.
+- 원격 병합: 원격 `seoy_experiments3`의 2커밋(922662c 입력 파이프라인 최적화·호환성 다리, bf4306b SAR autocast)을 로컬 66a28b9와 병합.
+  - `run_paper.py` 충돌은 둘 다 살렸다: 원격의 병렬 입력·`execution_sources`, 로컬의 `sar_lr`·배치 기록.
+  - autocast는 SAR만 감싸는 로컬 방식을 유지했다. bf4306b는 모든 방법을 감쌌지만 실험 #3의 ETA/Tent 실행은 감싸지 않은 코드였고, 실제로 문제가 된 것은 SAR뿐이다.
+  - `colab_exp4_pilot.ipynb`는 병합 후 소스로 다시 만들었다.
+- 다음: Colab에서 `colab_exp4_pilot.ipynb` 실행 → `motivating_exp4_pilot` 폴더 공유받아 분석. 이후 실행 중 초기화 코드.
 
 # 2026-11-13 · 실험 #3 v3 결과 확인
 
@@ -38,6 +42,14 @@
 - 쉬운 설명판 최종 보고서 `docs/exp3_v3_final_report_easy.md` 작성(기술판은 유지).
 - 다음: `run_paper.py`에 SAR EMA·초기화 횟수의 배치별 기록 추가, SAR가 실제로 나빠지는 조건 탐색,
 - (기존) B3 fp16 수정과 이탈 기록을 저장소에 커밋, 손해가 섞인 보정에 대한 임계값 설계 재검토, 기존 npz로 전환 정책 변형 탐색.
+
+# 2026-11-12 · auto 노트북 SAR 정밀도 오류 수정
+
+- 사용자 로그: B3 SAR에서 FP32 입력과 FP16 CLIP conv1 가중치가 충돌했다. MIXED_PRECISION 설정만으로 SAR 내부 forward에 autocast가 적용되지 않는다.
+- run_paper.py의 TTA 호출에 CUDA FP16 autocast를 적용하고 auto 노트북 내장 runner에도 같은 수정을 포함했다. 다른 내장 파일과 기존 ready/fast 노트북은 유지했다.
+- 기본 STUDY를 motivating_exp3_v3_sar_fp16fix로 분리했다. 이전 source_bundle/결과/체크포인트는 삭제하거나 소급 재사용하지 않는다. 수정 버전으로 시작한 실행은 같은 새 STUDY에서 재개한다.
+- 검증: auto 2개 + bootstrap 6개 테스트 통과. 내장 아카이브의 runner 외 파일 보존, 해시, 셀 구문, autocast 호출 경로, 작업 순서와 실패 중단을 확인했다. 현재 머신에 torch/CUDA가 없어 실제 GPU 수치·SAR 업데이트 검증은 미실행.
+- 다음: 수정한 auto 노트북을 Colab GPU에 업로드하고 위에서부터 실행하여 B3 smoke를 확인한다.
 
 # 2026-11-10 · 자동 단계 실행
 
