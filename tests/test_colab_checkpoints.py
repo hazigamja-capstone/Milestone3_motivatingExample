@@ -308,6 +308,16 @@ class MidDomainResumeTests(unittest.TestCase):
                 self.assertEqual(len(np.unique(resumed['sample_id'])),150)
                 for key in original.files:
                     np.testing.assert_array_equal(original[key],resumed[key])
+            # Batch records: one row per batch, identical after a mid-domain resume.
+            with np.load(a/'batch00_gaussian_noise.npz') as original, np.load(b/'batch00_gaussian_noise.npz') as resumed:
+                self.assertEqual(sorted(original.files),sorted(run_paper.BATCH_KEYS))
+                self.assertEqual(original['bn'].tolist(),[64,64,22])
+                self.assertEqual(original['bmean_t'].shape,(3,1000))
+                np.testing.assert_allclose(original['bmean_t'].sum(1),1,rtol=1e-5)
+                self.assertTrue(np.all(np.isnan(original['ema'])))   # ToyTTA has no SAR EMA
+                self.assertEqual(original['n_reset'].tolist(),[0,0,0])
+                for key in original.files:
+                    np.testing.assert_array_equal(original[key],resumed[key])
             self.assertFalse(list(b.glob('partial_*.npz')))
             original_state = torch.load(a/'state.pt',map_location='cpu',weights_only=False)
             resumed_state = torch.load(b/'state.pt',map_location='cpu',weights_only=False)

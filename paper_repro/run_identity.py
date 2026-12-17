@@ -32,6 +32,8 @@ def file_hash(path):
 def mark_complete(run_dir, identity, domains):
     root = Path(run_dir)
     files = [root / "meta.json"] + [root / f"dom{i:02d}_{dom}.npz" for i, dom in enumerate(domains)]
+    # 배치 기록(2026-12-17 추가)이 있으면 완료 표시에 함께 묶는다. 이전 실행에는 없다.
+    files += [p for i, dom in enumerate(domains) if (p := root / f"batch{i:02d}_{dom}.npz").exists()]
     marker = dict(identity=identity, files={p.name: file_hash(p) for p in files})
     tmp = root / "complete.json.tmp"
     tmp.write_text(json.dumps(marker, indent=2), encoding="utf-8")

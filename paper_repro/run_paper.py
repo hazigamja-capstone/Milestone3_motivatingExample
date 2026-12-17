@@ -10,6 +10,8 @@
 v3 역할: paper(기준 재현), calibration/confirmation(클래스 분리·순서 무작위화).
 주 실행은 paper_repro/run_plan.py를 사용한다. --data_revision으로 HF SHA를 고정한다.
 결과: outputs_paper/{method}_{arch}_{role}_s{seed}/dom{i}_{손상}.npz, state.pt, meta.json
+배치 기록: batch{i}_{손상}.npz (배치마다 TTA/zero-shot 평균 softmax, 배치 크기, SAR EMA, 초기화 횟수).
+  dom*.npz와 길이가 다르므로 별도 파일로 둔다 (구간 단위 예측 분포 비교와 SAR 초기화 추적용, 2026-12-17 추가).
 """
 import argparse
 import json
@@ -139,6 +141,53 @@ def entropy(logits):
     return -(logp.exp() * logp).sum(1)
 
 
+SAMPLE_KEYS = ("y", "pred_t", "pred_z", "ent_t", "ent_z", "maxp_t", "maxp_z",
+               "kl_tz", "pz_at_t", "pt_at_z", "rank_z_at_t", "sample_id")
+# 배치 하나당 한 행. ema/ema_at_reset는 값이 없으면 NaN (SAR가 아니거나 초기화 직후).
+BATCH_KEYS = ("bmean_t", "bmean_z", "bn", "ema", "n_reset", "ema_at_reset")
+BATCH_PREFIX = "batch__"  # partial npz 안에서 배치 기록을 구분하는 접두사
+
+
+def batch_path(run_dir, di, dom):
+    return os.path.join(run_dir, f"batch{di:02d}_{dom}.npz")
+
+
+def log_resets(tta):
+    """tta.reset을 감싸 초기화 직전의 EMA를 기록한다. 반환한 리스트를 배치마다 비운다."""
+    events = []
+    inner = tta.reset
+
+    def logged_reset(*args, **kwargs):
+        value = getattr(tta, "ema", None)
+        events.append(float("nan") if value is None else float(value))
+        return inner(*args, **kwargs)
+
+    tta.reset = logged_reset
+    return events
+
+
+def set_lr(tta, lr):
+    """현재 옵티마이저와, 초기화 때 되돌아가는 저장 상태의 학습률을 함께 바꾼다.
+
+    TTAMethod.reset()은 생성 직후 저장한 optimizer_state를 다시 불러오므로
+    현재 param_groups만 바꾸면 첫 초기화 뒤 원래 학습률로 돌아간다.
+    """
+    for group in tta.optimizer.param_groups:
+        group["lr"] = lr
+    for group in tta.optimizer_state["param_groups"]:
+        group["lr"] = lr
+
+
+def batch_record(pt, pz, tta, events):
+    ema = getattr(tta, "ema", None)
+    return dict(bmean_t=pt.mean(0, keepdim=True).float().cpu().numpy(),
+                bmean_z=pz.mean(0, keepdim=True).float().cpu().numpy(),
+                bn=np.array([len(pt)], dtype=np.int32),
+                ema=np.array([np.nan if ema is None else float(ema)], dtype=np.float32),
+                n_reset=np.array([len(events)], dtype=np.int16),
+                ema_at_reset=np.array([events[-1] if events else np.nan], dtype=np.float32))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--method", default="eta", choices=list(CFG_OF))
@@ -158,7 +207,12 @@ def main():
     ap.add_argument("--checkpoint_batches", type=int, default=100,
                     help="Save in-progress domain every N batches; 0 disables periodic saves")
     ap.add_argument("--opts", nargs="*", default=[], help="논문 cfg에 그대로 넘길 추가 옵션")
+    ap.add_argument("--sar_lr", type=float, default=None,
+                    help="SAR 학습률 강제 지정. 논문 SAR는 ViT에서 0.001로 고정해 --opts OPTIM.LR이 듣지 않는다 "
+                         "(실험 #4 파일럿용, 논문 설정 이탈)")
     args = ap.parse_args()
+    if args.sar_lr is not None and (args.method != "sar" or not args.sar_lr > 0):
+        ap.error("--sar_lr is only for --method sar and must be positive")
 
     run_dir = os.path.join(os.path.abspath(args.out), f"{args.method}_{args.arch}_{args.role}_s{args.seed}")
     os.makedirs(run_dir, exist_ok=True)
@@ -200,6 +254,8 @@ def main():
     if args.grad_ckpt:
         base_model.model.visual.set_grad_checkpointing(True)
     tta = ADAPTATION_REGISTRY.get(cfg.MODEL.ADAPTATION)(cfg=cfg, model=base_model, num_classes=1000)
+    if args.sar_lr is not None:
+        set_lr(tta, args.sar_lr)
 
     meta = dict(vars(args), protocol_version=VERSION,
                 classes=role_classes(args.role, args.limit_classes or 1000), domains=domains, severity=severity, bs=cfg.TEST.BATCH_SIZE,
@@ -207,7 +263,7 @@ def main():
                 optimizer_lrs=[group["lr"] for group in tta.optimizer.param_groups],
                 paper_commit=subprocess.run(["git", "-C", PAPER, "rev-parse", "HEAD"], capture_output=True,
                                             text=True).stdout.strip(),
-                torch=torch.__version__, cfg=cfg.dump())
+                torch=torch.__version__, cfg=cfg.dump(), batch_records=list(BATCH_KEYS))
     meta["cuda_runtime"] = torch.version.cuda
     meta["cudnn"] = torch.backends.cudnn.version()
     meta["gpu"] = (dict(name=torch.cuda.get_device_name(),
@@ -225,7 +281,7 @@ def main():
                             paper_commit=meta["paper_commit"], torch=meta["torch"],
                             runner_version=VERSION, role=args.role, data_revision=args.data_revision,
                             classes=role_classes(args.role, args.limit_classes or 1000),
-                            cli_opts=args.opts, source_sha256=source_hashes(ROOT))
+                            cli_opts=args.opts, sar_lr=args.sar_lr, source_sha256=source_hashes(ROOT))
     prepare_run(run_dir, meta)
 
     state_path = os.path.join(run_dir, "state.pt")
@@ -235,15 +291,18 @@ def main():
         print(f"이어서 돌림: 손상 {done}개 끝난 상태에서 시작", flush=True)
     else:
         tta.reset()  # 논문: 첫 도메인에서 한 번만 초기화 (continual / correlated)
+    reset_events = log_resets(tta)  # 시작 시 초기화는 세지 않는다
 
     for i in range(done):
         if i >= len(domains) or not os.path.exists(os.path.join(run_dir, f"dom{i:02d}_{domains[i]}.npz")):
             raise ValueError("Checkpoint references missing domain results")
+        if not os.path.exists(batch_path(run_dir, i, domains[i])):
+            raise ValueError("Checkpoint references missing batch records")
     t0 = time.time()
     for di in range(done, len(domains)):
         dom = domains[di]
-        rec = {k: [] for k in ["y", "pred_t", "pred_z", "ent_t", "ent_z", "maxp_t", "maxp_z",
-                               "kl_tz", "pz_at_t", "pt_at_z", "rank_z_at_t", "sample_id"]}
+        rec = {k: [] for k in SAMPLE_KEYS}
+        brec = {k: [] for k in BATCH_KEYS}
         ct = cz = n = 0
         resume_batches = 0
         partial_path = None
@@ -257,10 +316,13 @@ def main():
                 raise ValueError("Partial results do not match checkpoint hash")
             with np.load(partial_path, allow_pickle=False) as partial:
                 rec = {k: [partial[k]] for k in rec}
+                brec = {k: [partial[BATCH_PREFIX + k]] for k in brec}
             resume_batches = progress["batches"]
             n = len(rec["y"][0])
             if n != resume_batches * cfg.TEST.BATCH_SIZE:
                 raise ValueError("Partial results do not match checkpoint batch count")
+            if any(len(v[0]) != resume_batches for v in brec.values()):
+                raise ValueError("Partial batch records do not match checkpoint batch count")
             ct = int((rec["pred_t"][0] == rec["y"][0]).sum())
             cz = int((rec["pred_z"][0] == rec["y"][0]).sum())
             print(f"재개: {dom}, {resume_batches}배치, {n}장", flush=True)
@@ -274,7 +336,14 @@ def main():
                 x, y = x.to(dev), y.to(dev)
                 with torch.autocast("cuda", dtype=torch.float16):  # TTA 쪽과 같은 혼합 정밀도
                     lz = zs_model(x).float()
-                lt = tta(x).float()
+                reset_events.clear()
+                if args.method == "sar":
+                    # 논문 SAR는 forward를 autocast로 감싸지 않아 fp16 CLIP에서 dtype 오류가 난다.
+                    # 실험 #3 B3에서 쓴 수정과 같다 (PREREG v3 이탈로 기록, ETA/Tent는 바꾸지 않음).
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        lt = tta(x).float()
+                else:
+                    lt = tta(x).float()
                 pt, pz = lt.softmax(1), lz.softmax(1)
                 at, az = pt.argmax(1), pz.argmax(1)
                 pz_t = pz.gather(1, at[:, None])
@@ -285,6 +354,8 @@ def main():
                             rank_z_at_t=(pz > pz_t).sum(1).to(torch.int16))
                 for k, v in vals.items():
                     rec[k].append(v.cpu().numpy())
+                for k, v in batch_record(pt, pz, tta, reset_events).items():
+                    brec[k].append(v)
                 ct += (at == y).sum().item()
                 cz += (az == y).sum().item()
                 n += len(y)
@@ -293,7 +364,8 @@ def main():
                     name = f"partial_dom{di:02d}_b{b + 1:06d}.npz"
                     target = Path(run_dir) / name
                     with open(str(target) + ".tmp", "wb") as f:
-                        np.savez_compressed(f, **{k: np.concatenate(v) for k, v in rec.items()})
+                        np.savez_compressed(f, **{k: np.concatenate(v) for k, v in rec.items()},
+                                            **{BATCH_PREFIX + k: np.concatenate(v) for k, v in brec.items()})
                     os.replace(str(target) + ".tmp", target)
                     save_state(state_path, tta, di, meta["identity"],
                                progress=dict(domain=di, batches=b + 1, file=name, sha256=file_hash(target)))
@@ -310,6 +382,14 @@ def main():
             expected[meta["classes"]] = 50
             if not np.array_equal(counts, expected):
                 raise ValueError("Incomplete domain: expected exactly 50 images per selected class")
+        bout = {k: np.concatenate(v) for k, v in brec.items()}
+        if int(bout["bn"].sum()) != len(out["y"]):
+            raise ValueError("Batch records do not cover the recorded samples")
+        # 배치 기록을 먼저 쓴다: dom 파일이 있으면 그 손상은 끝난 것으로 본다.
+        bpath = batch_path(run_dir, di, dom)
+        with open(bpath + ".tmp", "wb") as f:
+            np.savez_compressed(f, **bout)
+        os.replace(bpath + ".tmp", bpath)
         result_path = os.path.join(run_dir, f"dom{di:02d}_{dom}.npz")
         with open(result_path + ".tmp", "wb") as f:
             np.savez_compressed(f, **out)
