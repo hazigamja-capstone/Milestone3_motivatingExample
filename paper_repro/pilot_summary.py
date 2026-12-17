@@ -4,7 +4,8 @@
 
 실행마다 보는 것
   - TTA·zero-shot 전체 정확도와 차이(Δ)
-  - 손해 사건: Δ ≤ -5%p 인 512장 구간이 3개 이상 연속 (PREREG v3와 같음)
+  - 손해 사건: Δ ≤ -5%p 인 512장 구간이 3개 이상 연속 (PREREG v3와 같음).
+    다만 zero-shot 정확도가 5% 미만이라 -5%p에 닿을 수 없는 구간(Δ < 0)은 사건을 끊지 않는다.
   - SAR 자체 초기화(EMA < 0.2) 시점과 그 직전 EMA
   - 조용한 손해 구간: 손해 시작부터 그 뒤 첫 SAR 초기화(없으면 실행 끝)까지
     길이(장)와 평균 Δ. 초기화가 손해 시작보다 2구간 이상 늦으면 '조용함'으로 표시.
@@ -65,7 +66,7 @@ def summarize_run(run_dir):
     y = data["y"]
     acc_t = 100 * float((data["pred_t"] == y).mean())
     acc_z = 100 * float((data["pred_z"] == y).mean())
-    events = ds.harm_events(delta)
+    events = ds.harm_events(delta, zs_acc=ds.zs_segment_acc(data))  # 바닥 구간이 붕괴를 둘로 쪼개지 않게
     row = dict(run=os.path.relpath(run_dir), seed=meta["seed"], lr=meta.get("lr"), arch=meta["arch"],
                role=meta["role"], domains=meta["domains"],
                domains_done=len(glob.glob(os.path.join(run_dir, "dom*.npz"))),

@@ -8,6 +8,7 @@
 - 순서: seed → 배수 → 방법. 첫 seed가 끝나면 격자 한 벌이 완성된다.
 - 끝난 실행은 건너뛰고, 끊긴 실행은 run_paper가 이어서 돌린다.
 - 계획(grid_plan.json)은 첫 실행 때 고정한다. seed 추가만 허용하고, 다른 설정은 새 출력 폴더를 쓴다.
+- --cells로 격자 안의 일부 칸만 돌 수 있다(예: seed 302는 경계 칸만). 계획은 바뀌지 않는다.
 
 예: python paper_repro/run_grid.py --python <venv python> --out <폴더> [--data_revision <SHA>]
 """
@@ -62,8 +63,25 @@ def command(python, args, method, seed, mult, data_revision):
     return cmd
 
 
+def parse_cells(specs, methods, mults):
+    """'eta:3' 꼴 칸 목록을 {(방법, 배수)}로. 고정된 격자 안의 칸만 허용한다."""
+    cells = set()
+    for spec in specs:
+        method, _, mult = spec.partition(":")
+        try:
+            cell = (method, float(mult))
+        except ValueError:
+            raise ValueError(f"칸 형식은 방법:배수 입니다 (예: eta:3): {spec}") from None
+        if method not in methods or cell[1] not in mults:
+            raise ValueError(f"격자에 없는 칸입니다: {spec}")
+        cells.add(cell)
+    return cells
+
+
 def jobs(args):
-    return [(seed, mult, method) for seed in args.seeds for mult in args.mults for method in args.methods]
+    cells = parse_cells(args.cells, args.methods, args.mults) if getattr(args, "cells", None) else None
+    return [(seed, mult, method) for seed in args.seeds for mult in args.mults for method in args.methods
+            if cells is None or (method, mult) in cells]
 
 
 def freeze_plan(out, args):
@@ -93,6 +111,7 @@ def main(argv=None):
     ap.add_argument("--methods", nargs="+", default=list(DEFAULT_METHODS), choices=sorted(BASE_LR))
     ap.add_argument("--mults", type=float, nargs="+", default=list(DEFAULT_MULTS), help="논문 학습률에 곱할 배수")
     ap.add_argument("--seeds", type=int, nargs="+", default=list(DEFAULT_SEEDS))
+    ap.add_argument("--cells", nargs="+", help="이 칸만 돈다 (예: eta:3 sar:10). 격자 계획은 그대로이고 실행만 고른다")
     ap.add_argument("--n_domains", type=int, default=3)
     ap.add_argument("--limit_batches", type=int, default=0, help="손상마다 앞 몇 배치만 (0 = 전체)")
     ap.add_argument("--grad_ckpt", action="store_true")
@@ -101,6 +120,11 @@ def main(argv=None):
     if (args.limit_batches < 0 or any(not m > 0 for m in args.mults) or len(set(args.mults)) != len(args.mults)
             or len(set(args.methods)) != len(args.methods)):
         ap.error("multipliers must be positive and distinct, methods distinct, limit_batches nonnegative")
+    if args.cells:
+        try:
+            parse_cells(args.cells, args.methods, args.mults)
+        except ValueError as e:
+            ap.error(str(e))
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     args.out = out

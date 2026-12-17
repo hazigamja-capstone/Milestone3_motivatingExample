@@ -85,6 +85,39 @@ class RunSummaryTests(unittest.TestCase):
         self.assertEqual((w2["first_reset_sample"], w2["window_samples"]), (None, 8 * SEG))
 
 
+class FloorBridgeTests(unittest.TestCase):
+    def test_floor_segment_does_not_split_a_collapse(self):
+        from paper_repro import dist_signals as ds
+        delta = [-15, -15, -15, -4.1, -15, -15, -15]
+        zs = [15, 15, 15, 4.1, 15, 15, 15]
+        self.assertEqual(ds.harm_events(delta), [(0, 2), (4, 6)])  # PREREG v3 그대로
+        self.assertEqual(ds.harm_events(delta, zs_acc=zs), [(0, 6)])
+
+    def test_floor_segments_never_start_end_or_lengthen_an_event(self):
+        from paper_repro import dist_signals as ds
+        zs = [3, 3, 15, 15, 3, 3, 15]
+        self.assertEqual(ds.harm_events([-3, -3, -15, -15, -3, -3, 0], zs_acc=zs), [])  # 실제 손해 2구간뿐
+        self.assertEqual(ds.harm_events([-3, -15, -15, -15, -3, 0, 0], zs_acc=zs), [(1, 3)])
+        # zero-shot이 낮아도 TTA가 같거나 나으면 판정 불가로 이어 주지 않는다
+        self.assertEqual(ds.harm_events([-15, -15, -15, 0, -15, -15, -15], zs_acc=[15, 15, 15, 3, 15, 15, 15]),
+                         [(0, 2), (4, 6)])
+
+    def test_run_summary_uses_zero_shot_floor(self):
+        delta = [0, -10, -10, -10, -10, -10]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = write_run(tmp, "tent", 1.0, delta)
+            f = os.path.join(d, "dom00_gaussian_noise.npz")
+            a = dict(np.load(f))
+            s = slice(3 * SEG, 4 * SEG)  # 구간 3: zero-shot 2%, TTA 0%
+            wrong = (a["y"][s] + 1) % 1000
+            a["pred_z"][s] = wrong
+            a["pred_z"][3 * SEG:3 * SEG + 10] = a["y"][3 * SEG:3 * SEG + 10]
+            a["pred_t"][s] = wrong
+            np.savez(f, **a)
+            row = pilot_summary.summarize_run(d)[0]
+        self.assertEqual(row["harm_events"], [[1, 5]])
+
+
 class GridSummaryTests(unittest.TestCase):
     def test_cells_aggregate_seeds_and_count_stuck_segments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +136,23 @@ class GridSummaryTests(unittest.TestCase):
         self.assertEqual(tent["sar_resets"], None)
         self.assertEqual((sar["mult"], sar["reliable_zero_segments"], sar["sar_resets"]), (30.0, [7], [0]))
         self.assertEqual(len(saved["runs"]), 3)
+
+    def test_running_run_is_listed_but_kept_out_of_cells(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_run(tmp, "eta", 1.0, [0] * 4, seed=301)
+            d = write_run(tmp, "eta", 1.0, [-20] * 4, seed=302)
+            meta_path = os.path.join(d, "meta.json")
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            meta["domains"].append("shot_noise")  # 두 번째 손상은 아직 안 끝남
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f)
+            table = grid_summary.main(["--root", tmp])
+            with open(os.path.join(tmp, "grid_summary.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+        (cell,) = table
+        self.assertEqual((cell["n_runs"], cell["seeds"], cell["harmed_runs"]), (1, [301], 0))
+        self.assertEqual(len(saved["runs"]), 2)
 
 
 class RunGridTests(unittest.TestCase):
@@ -126,6 +176,17 @@ class RunGridTests(unittest.TestCase):
         self.assertEqual(run_grid.jobs(a)[:4], [(301, 1.0, "tent"), (301, 1.0, "sar"), (301, 10.0, "tent"),
                                                 (301, 10.0, "sar")])
         self.assertEqual(run_grid.jobs(a)[4][0], 302)
+
+    def test_cells_pick_part_of_the_frozen_grid(self):
+        a = self.args("/o", seeds=[301, 302], methods=["tent", "eta", "sar"], mults=[0.3, 1.0, 3.0, 10.0, 30.0],
+                      cells=["eta:3", "eta:10", "sar:1", "sar:3", "sar:10"])
+        todo = run_grid.jobs(a)
+        self.assertEqual(len(todo), 10)  # seed 301 칸은 끝나 있으면 실행 때 건너뛴다
+        self.assertEqual([j for j in todo if j[0] == 302],
+                         [(302, 1.0, "sar"), (302, 3.0, "eta"), (302, 3.0, "sar"), (302, 10.0, "eta"), (302, 10.0, "sar")])
+        for bad in (["eta:5"], ["foo:1"], ["eta"]):
+            with self.assertRaises(ValueError):
+                run_grid.jobs(self.args("/o", cells=bad))
 
     def test_finished_needs_every_domain_and_rejects_other_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,6 +216,8 @@ class GridNotebookTests(unittest.TestCase):
         self.assertIn("run_grid.py", code)
         self.assertIn("MULTS = [0.3, 1.0, 3.0, 10.0, 30.0]", code)
         self.assertIn("install_bundle(PAYLOAD", code)
+        self.assertIn("CELLS = ['eta:3', 'eta:10', 'sar:1', 'sar:3', 'sar:10']", code)
+        self.assertIn("'--cells', *CELLS", code)
 
 
 if __name__ == "__main__":

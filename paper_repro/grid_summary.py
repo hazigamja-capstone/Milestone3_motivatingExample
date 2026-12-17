@@ -43,9 +43,11 @@ def summarize_run(run_dir):
 
 
 def cells(rows):
+    """끝난 실행(모든 손상 완료)만 칸에 넣는다. 돌고 있는 실행은 실행별 표에만 나온다."""
     out = {}
     for r in rows:
-        out.setdefault((r["method"], r["mult"]), []).append(r)
+        if r["domains_done"] == len(r["domains"]):
+            out.setdefault((r["method"], r["mult"]), []).append(r)
     table = []
     for (method, mult), rs in sorted(out.items()):
         onsets = [r["first_onset_seg"] for r in rs if r["first_onset_seg"] is not None]

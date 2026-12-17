@@ -107,15 +107,35 @@ def _mean_signals(b, n, seg):
     return out
 
 
-def harm_events(delta, thr=-5.0, min_len=3):
-    """PREREG v3 손해 사건: thr 이하 구간이 min_len개 이상 연속. [(시작, 끝)]."""
-    events, start = [], None
-    for i, v in enumerate(list(delta) + [np.inf]):
-        if v <= thr and start is None:
-            start = i
-        elif v > thr and start is not None:
-            if i - start >= min_len:
-                events.append((start, i - 1))
+def zs_segment_acc(data, seg=SEG):
+    """구간별 zero-shot 정확도(%). segment_signals와 같은 구간."""
+    n = len(data["y"]) // seg
+    hit = (data["pred_z"][:n * seg] == data["y"][:n * seg]).reshape(n, seg)
+    return 100 * hit.mean(1)
+
+
+def harm_events(delta, thr=-5.0, min_len=3, zs_acc=None):
+    """PREREG v3 손해 사건: thr 이하 구간이 min_len개 이상 연속. [(시작, 끝)].
+
+    zs_acc(구간별 zero-shot 정확도)를 주면 바닥 구간을 보정한다. zero-shot 정확도가 -thr 미만인 구간은
+    TTA가 0%여도 Δ가 thr에 닿을 수 없으므로, Δ < 0이면 '판정 불가'로 보고 사건을 끊지 않는다.
+    판정 불가 구간은 사건 길이(min_len)에 세지 않고, 사건을 시작하거나 끝내지도 않는다.
+    zs_acc가 없으면 PREREG v3 정의 그대로다(실험 #3 분석과 같음).
+    """
+    delta = np.asarray(delta, float)
+    hit = delta <= thr
+    bridge = np.zeros(len(delta), bool) if zs_acc is None else (np.asarray(zs_acc) < -thr) & (delta < 0) & ~hit
+    events, start, count, last = [], None, 0, None
+    for i in range(len(delta) + 1):
+        if i < len(delta) and hit[i]:
+            if start is None:
+                start, count = i, 0
+            count, last = count + 1, i
+        elif i < len(delta) and bridge[i] and start is not None:
+            continue
+        elif start is not None:
+            if count >= min_len:
+                events.append((start, last))
             start = None
     return events
 
